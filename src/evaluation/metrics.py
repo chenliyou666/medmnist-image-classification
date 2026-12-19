@@ -32,26 +32,63 @@ def _as_label_vector(y_true: torch.Tensor | np.ndarray | list) -> torch.Tensor:
 
     MedMNIST 原生标签是 shape (1,) 的 ndarray，组批后为 [B, 1]；
     若不展平，[B] 的预测与 [B, 1] 的标签会广播成 [B, B]，指标静默算错。
+
+    同时拦截非整数浮点标签：一旦引入标签平滑 / mixup / soft label，
+    `.long()` 会把 0.7 静默截断成 0，导致指标全部算错且无任何提示。
     """
     if not torch.is_tensor(y_true):
         y_true = torch.as_tensor(y_true)
-    return y_true.reshape(-1).long()
+    y_true = y_true.reshape(-1)
+    if y_true.is_floating_point() and not bool(
+        torch.equal(y_true, y_true.round())
+    ):
+        raise ValueError(
+            "y_true 必须是整数类别标签；检测到非整数浮点标签（如标签平滑 / mixup 的 soft label），"
+            "直接转 long 会静默截断并算错全部指标"
+        )
+    return y_true.long()
 
 
-def _check_batch_size(pred_cls: torch.Tensor, labels: torch.Tensor) -> None:
+def _validate_inputs(y_pred_logits: torch.Tensor, labels: torch.Tensor) -> None:
+    """统一校验 logits 与标签的配对关系，避免静默算出错误指标。
+
+    校验项：
+    1. logits 必须是二维 [B, C]（一维或 [B, 1] 的 sigmoid 单 logit 会让 argmax 失去意义）
+    2. 标签不能为空
+    3. 样本数必须一致
+    4. 标签取值必须落在 [0, C-1]（越界时 argmax 永远命中不了该类别，会静默返回偏低的准确率）
+    """
+    if y_pred_logits.dim() != 2:
+        raise ValueError(
+            f"y_pred_logits 必须是 [B, C] 的二维张量，实际 shape={tuple(y_pred_logits.shape)}；"
+            "若模型使用 sigmoid 单 logit 输出，请先转换为 [B, 2] 形式的 logits"
+        )
     if labels.numel() == 0:
         raise ValueError("y_true 不能为空")
-    if pred_cls.size(0) != labels.numel():
+    if y_pred_logits.size(0) != labels.numel():
         raise ValueError(
-            f"预测样本数 {pred_cls.size(0)} 与标签数 {labels.numel()} 不一致"
+            f"预测样本数 {y_pred_logits.size(0)} 与标签数 {labels.numel()} 不一致"
+        )
+    num_classes = y_pred_logits.size(1)
+    if num_classes < 2:
+        raise ValueError(
+            f"y_pred_logits 只有 {num_classes} 个通道，无法做类别 argmax；"
+            "若模型使用 sigmoid 单 logit 输出，请先拼接成 [B, 2] 形式的 logits"
+        )
+    min_label = int(labels.min().item())
+    max_label = int(labels.max().item())
+    if min_label < 0 or max_label >= num_classes:
+        raise ValueError(
+            f"标签取值越界：logits 只支持类别 [0, {num_classes - 1}]，"
+            f"实际标签范围为 [{min_label}, {max_label}]"
         )
 
 
 def calculate_accuracy(y_pred_logits: torch.Tensor, y_true: torch.Tensor | np.ndarray | list) -> float:
     """准确率"""
     labels = _as_label_vector(y_true)
+    _validate_inputs(y_pred_logits, labels)
     pred_cls = torch.argmax(y_pred_logits, dim=1)
-    _check_batch_size(pred_cls, labels)
     correct = torch.sum(pred_cls == labels.to(pred_cls.device)).item()
     return correct / float(labels.numel())
 
@@ -60,11 +97,11 @@ def calculate_binary_prf(y_pred_logits: torch.Tensor, y_true: torch.Tensor | np.
     """二分类 precision, recall, f1-score（正类固定为 1）
     当批次不存在正样本时，依靠 eps 防止除零报错，precision / recall 输出 0，课程项目场景可接受。
     """
-    if y_pred_logits.dim() != 2 or y_pred_logits.size(1) != 2:
-        raise ValueError("calculate_binary_prf 只支持二分类 logits，形状必须是 [B, 2]")
     labels = _as_label_vector(y_true)
+    _validate_inputs(y_pred_logits, labels)
+    if y_pred_logits.size(1) != 2:
+        raise ValueError("calculate_binary_prf 只支持二分类 logits，形状必须是 [B, 2]")
     pred_cls = torch.argmax(y_pred_logits, dim=1)
-    _check_batch_size(pred_cls, labels)
     labels = labels.to(pred_cls.device)
 
     tp = torch.sum((pred_cls == 1) & (labels == 1)).float()

@@ -1,12 +1,13 @@
 """单元测试：数据集划分 + 全套指标骨架（B 角色第一轮 PR）"""
 
+import numpy as np
 import pytest
 import torch
 from PIL import Image
 from torch.utils.data import DataLoader
 from torchvision import transforms
 
-from src.data.dataset import get_medmnist_datasets
+from src.data.dataset import _stratified_indices, get_medmnist_datasets
 from src.evaluation.metrics import (
     calculate_accuracy,
     calculate_binary_prf,
@@ -176,3 +177,67 @@ def test_metric_skeleton_returns_none():
     assert calculate_nll(logits, labels) is None
     assert calculate_coverage(confidence, tau) is None
     assert calculate_risk(confidence, logits, labels, tau) is None
+
+
+# ---------------------------------------------------------------- 输入校验防回归
+# 以下用例针对三类"静默算错"缺陷：若无校验，函数会返回看似合理的错误数值
+
+
+def test_accuracy_rejects_non_2d_logits():
+    """一维 logits 或 [B, 1] 的单 logit 输出必须报错，而不是静默算出一个数"""
+    with pytest.raises(ValueError):
+        calculate_accuracy(torch.tensor([0.9, 0.1]), torch.tensor([0, 1]))
+
+    with pytest.raises(ValueError):
+        calculate_accuracy(torch.randn(4, 1), torch.tensor([0, 1, 0, 1]))
+
+
+def test_accuracy_rejects_out_of_range_labels():
+    """标签越界时 argmax 永远命中不了该类别，必须报错，不能静默返回 0.0"""
+    with pytest.raises(ValueError):
+        calculate_accuracy(torch.randn(2, 2), torch.tensor([0, 5]))
+
+
+def test_metrics_reject_float_labels():
+    """非整数浮点标签（soft label / 标签平滑）不能被 .long() 静默截断"""
+    with pytest.raises(ValueError):
+        calculate_accuracy(torch.randn(2, 2), torch.tensor([0.7, 1.0]))
+
+    with pytest.raises(ValueError):
+        calculate_binary_prf(torch.randn(2, 2), np.array([[0.3], [0.9]]))
+
+
+def test_metrics_accept_int_float_labels():
+    """整数值的浮点标签（如 0.0 / 1.0）仍应正常计算，避免误伤 npz 读取的数组"""
+    assert calculate_accuracy(torch.tensor([[0.9, 0.1]]), np.array([[1.0]])) == 0.0
+    assert calculate_accuracy(torch.tensor([[0.9, 0.1]]), torch.tensor([0.0])) == 1.0
+
+
+def test_stratified_indices_small_class_raises():
+    """类别样本数少于 3 时必须报错，不能静默产生空的 val / calibration 子集"""
+    with pytest.raises(ValueError):
+        _stratified_indices(np.array([0, 1]))
+
+    with pytest.raises(ValueError):
+        _stratified_indices(np.array([0, 0, 1, 1]))
+
+
+def test_stratified_indices_all_subsets_non_empty():
+    """刚好 3 个样本的类别也要保证 train / val / calibration 各至少 1 个"""
+    labels = np.array([0, 0, 0, 1, 1, 1])
+    train_idx, val_idx, calib_idx = _stratified_indices(labels)
+
+    assert len(train_idx) >= 1
+    assert len(val_idx) >= 1
+    assert len(calib_idx) >= 1
+    assert len(train_idx) + len(val_idx) + len(calib_idx) == labels.size
+    # 三类索引互不重叠
+    assert set(train_idx).isdisjoint(val_idx)
+    assert set(train_idx).isdisjoint(calib_idx)
+    assert set(val_idx).isdisjoint(calib_idx)
+
+
+def test_stratified_indices_empty_labels_raises():
+    """空标签必须给出可读的错误，而不是 np.concatenate 的晦涩报错"""
+    with pytest.raises(ValueError, match="labels 为空"):
+        _stratified_indices(np.array([], dtype=int))
