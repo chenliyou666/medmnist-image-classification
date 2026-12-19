@@ -73,15 +73,31 @@ def _stratified_indices(
     train_ratio: float = TRAIN_RATIO,
     val_ratio: float = VAL_RATIO,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """按类别分层切分出 train / val / calibration 的索引。"""
+    """按类别分层切分出 train / val / calibration 的索引。
+
+    每个类别的样本数至少为 3，且保证三个子集各至少分到 1 个样本：
+    否则 val / calibration 会静默变成空集，导致早停失效、验证循环一次都不执行。
+    """
+    if labels.size == 0:
+        raise ValueError("labels 为空，无法进行分层划分")
+
     rng = np.random.default_rng(seed)
     buckets: tuple[list, list, list] = ([], [], [])
 
     for class_id in np.unique(labels):
         class_indices = rng.permutation(np.flatnonzero(labels == class_id))
         count = class_indices.size
-        n_train = int(round(train_ratio * count))
-        n_val = int(round(val_ratio * count))
+        if count < 3:
+            raise ValueError(
+                f"类别 {class_id} 只有 {count} 个样本，"
+                "无法保证 train / val / calibration 各至少 1 个，每个类别至少需要 3 个样本"
+            )
+
+        # 先按比例取整，再夹到 [1, count-2] / [1, count-n_train-1]，
+        # 保证三个子集都非空，同时不超出该类别的样本总数
+        n_train = max(1, min(int(round(train_ratio * count)), count - 2))
+        n_val = max(1, min(int(round(val_ratio * count)), count - n_train - 1))
+
         buckets[0].append(class_indices[:n_train])
         buckets[1].append(class_indices[n_train : n_train + n_val])
         buckets[2].append(class_indices[n_train + n_val :])
