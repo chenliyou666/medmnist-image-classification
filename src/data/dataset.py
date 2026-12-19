@@ -148,7 +148,7 @@ def get_medmnist_datasets(
         "train": LabeledSubset(full_train, train_idx),
         "val": LabeledSubset(full_train, val_idx),
         "calibration": LabeledSubset(full_train, calib_idx),
-        "test": LabeledSubset(full_train, range(len(test_dataset))),
+        "test": LabeledSubset(test_dataset, range(len(test_dataset))),
     }
 
 
