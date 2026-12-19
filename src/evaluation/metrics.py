@@ -10,7 +10,7 @@ y_true: torch.Tensor [B] 或 [B, 1]，函数内部统一展平为 [B] 的 long �
 confidence: torch.Tensor [B] 每个样本最大置信度（用于选择性预测）
 threshold: float 置信度阈值 τ
 说明：本轮交付的是"骨架"，校准类与选择性预测类函数暂未实现，返回 None；
-     因此统一标注 `float | None`，第二轮实现完成后改为 `float` 并删除 TODO。
+    因此统一标注 `float | None`，第二轮实现完成后改为 `float` 并删除 TODO。
 """
 
 import torch
@@ -55,7 +55,7 @@ def calculate_accuracy(y_pred_logits: torch.Tensor, y_true) -> float:
     return correct / float(labels.numel())
 
 
-def calculate_binary_prf(y_pred_logits: torch.Tensor, y_true):
+def calculate_binary_prf(y_pred_logits: torch.Tensor, y_true) -> tuple[float, float, float]:
     """二分类 precision, recall, f1-score（正类固定为 1）"""
     if y_pred_logits.dim() != 2 or y_pred_logits.size(1) != 2:
         raise ValueError("calculate_binary_prf 只支持二分类 logits，形状必须是 [B, 2]")

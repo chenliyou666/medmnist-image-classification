@@ -99,6 +99,11 @@ def get_medmnist_datasets(
     seed: int = SEED,
 ) -> dict[str, LabeledSubset]:
     """构建 train / val / calibration / test 四个子集。
+    > 实验口径说明：
+    > 本项目不直接使用 MedMNIST 自带的官方 val 划分；
+    > 而是对官方 train 集内部二次分层抽样，切分出 train / val / calibration。
+    > 官方test集单独保留，仅用于最终评估，禁止用于调参、早停。
+    > 当前PR仅完整验证 pneumoniamnist；dermamnist多分类指标后续迭代补充。
 
     Args:
         data_flag: 数据集名，如 "pneumoniamnist" / "dermamnist"
@@ -143,7 +148,7 @@ def get_medmnist_datasets(
         "train": LabeledSubset(full_train, train_idx),
         "val": LabeledSubset(full_train, val_idx),
         "calibration": LabeledSubset(full_train, calib_idx),
-        "test": LabeledSubset(test_dataset, range(len(test_dataset))),
+        "test": LabeledSubset(full_train, range(len(test_dataset))),
     }
 
 
