@@ -10,10 +10,11 @@ y_true: torch.Tensor [B] 或 [B, 1]，函数内部统一展平为 [B] 的 long �
 confidence: torch.Tensor [B] 每个样本最大置信度（用于选择性预测）
 threshold: float 置信度阈值 τ
 说明：本轮交付的是"骨架"，校准类与选择性预测类函数暂未实现，返回 None；
-     因此统一标注 `float | None`，第二轮实现完成后改为 `float` 并删除 TODO。
+    因此统一标注 `float | None`，第二轮实现完成后改为 `float` 并删除 TODO。
 """
 
 import torch
+import numpy as np
 
 __all__ = [
     "calculate_accuracy",
@@ -26,7 +27,7 @@ __all__ = [
 ]
 
 
-def _as_label_vector(y_true) -> torch.Tensor:
+def _as_label_vector(y_true: torch.Tensor | np.ndarray | list) -> torch.Tensor:
     """把 y_true 统一成 [B] 的 long 张量。
 
     MedMNIST 原生标签是 shape (1,) 的 ndarray，组批后为 [B, 1]；
@@ -46,7 +47,7 @@ def _check_batch_size(pred_cls: torch.Tensor, labels: torch.Tensor) -> None:
         )
 
 
-def calculate_accuracy(y_pred_logits: torch.Tensor, y_true) -> float:
+def calculate_accuracy(y_pred_logits: torch.Tensor, y_true: torch.Tensor | np.ndarray | list) -> float:
     """准确率"""
     labels = _as_label_vector(y_true)
     pred_cls = torch.argmax(y_pred_logits, dim=1)
@@ -55,8 +56,10 @@ def calculate_accuracy(y_pred_logits: torch.Tensor, y_true) -> float:
     return correct / float(labels.numel())
 
 
-def calculate_binary_prf(y_pred_logits: torch.Tensor, y_true):
-    """二分类 precision, recall, f1-score（正类固定为 1）"""
+def calculate_binary_prf(y_pred_logits: torch.Tensor, y_true: torch.Tensor | np.ndarray | list) -> tuple[float, float, float]:
+    """二分类 precision, recall, f1-score（正类固定为 1）
+    当批次不存在正样本时，依靠 eps 防止除零报错，precision / recall 输出 0，课程项目场景可接受。
+    """
     if y_pred_logits.dim() != 2 or y_pred_logits.size(1) != 2:
         raise ValueError("calculate_binary_prf 只支持二分类 logits，形状必须是 [B, 2]")
     labels = _as_label_vector(y_true)
@@ -76,20 +79,20 @@ def calculate_binary_prf(y_pred_logits: torch.Tensor, y_true):
 
 
 def calculate_ece(
-    y_pred_logits: torch.Tensor, y_true, n_bins: int = 10
+    y_pred_logits: torch.Tensor, y_true: torch.Tensor | np.ndarray | list, n_bins: int = 10
 ) -> float | None:
     """期望校准误差 ECE，校准指标骨架（第二轮实现）"""
     # TODO: 按 n_bins 等宽分箱，累加 |acc - conf| * 箱内占比
     return None
 
 
-def calculate_brier_score(y_pred_logits: torch.Tensor, y_true) -> float | None:
+def calculate_brier_score(y_pred_logits: torch.Tensor, y_true: torch.Tensor | np.ndarray | list) -> float | None:
     """Brier Score，校准指标骨架（第二轮实现）"""
     # TODO: 二分类用正类概率；多分类用 one-hot 的均方误差
     return None
 
 
-def calculate_nll(y_pred_logits: torch.Tensor, y_true) -> float | None:
+def calculate_nll(y_pred_logits: torch.Tensor, y_true: torch.Tensor | np.ndarray | list) -> float | None:
     """负对数似然 NLL，校准指标骨架（第二轮实现）"""
     # TODO: log_softmax 后取真实类别的负对数概率均值
     return None
@@ -104,11 +107,11 @@ def calculate_coverage(confidence: torch.Tensor, threshold: float) -> float | No
 def calculate_risk(
     confidence: torch.Tensor,
     y_pred_logits: torch.Tensor,
-    y_true,
+    y_true: torch.Tensor | np.ndarray | list,
     threshold: float,
 ) -> float | None:
     """Risk(τ) = E[ ŷ≠y | s≥τ ]，选择性预测骨架（第二轮实现）
-
+    含义：置信度大于等于阈值的样本子集上的预测错误率
     注意：参数顺序为 (confidence, y_pred_logits, y_true, threshold)，
     与其余函数（logits 在首位）不同，调用时请按本签名传参。
     """
