@@ -1,7 +1,9 @@
 """单元测试：数据集划分 + 全套指标骨架（B 角色第一轮 PR）"""
 
+import numpy as np
 import pytest
 import torch
+from medmnist import PneumoniaMNIST
 from PIL import Image
 from torch.utils.data import DataLoader
 from torchvision import transforms
@@ -68,8 +70,18 @@ def test_dataset_indices_no_overlap(pneumonia_splits):
 
 
 def test_test_split_is_official(pneumonia_splits):
-    """官方 test 集完整保留，长度等于官方标注值"""
+    """官方 test 集完整保留，长度等于官方标注值，且内容必须来自官方 test split"""
+
     assert len(pneumonia_splits["test"]) == PNEUMONIA_OFFICIAL_TEST_SIZE
+
+    # 仅校验长度不够：若误用 train 数据切片，长度同样是 624，但会造成数据泄漏。
+    # 这里逐样本比对标签序列，确保 test 子集确实来自官方 test split。
+    official_test = PneumoniaMNIST(split="test", download=True)
+    official_labels = np.asarray(official_test.labels).reshape(-1)
+    subset_labels = np.array(
+        [pneumonia_splits["test"][i][1] for i in range(len(pneumonia_splits["test"]))]
+    )
+    assert np.array_equal(subset_labels, official_labels)
 
 
 def test_split_reproducible(pneumonia_splits):
