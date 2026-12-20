@@ -13,8 +13,8 @@ threshold: float 置信度阈值 τ
     因此统一标注 `float | None`，第二轮实现完成后改为 `float` 并删除 TODO。
 """
 
-import torch
 import numpy as np
+import torch
 
 __all__ = [
     "calculate_accuracy",
@@ -43,7 +43,8 @@ def _as_label_vector(y_true: torch.Tensor | np.ndarray | list) -> torch.Tensor:
         torch.equal(y_true, y_true.round())
     ):
         raise ValueError(
-            "y_true 必须是整数类别标签；检测到非整数浮点标签（如标签平滑 / mixup 的 soft label），"
+            "y_true 必须是整数类别标签；检测到非整数浮点标签"
+            "（如标签平滑 / mixup 的 soft label），"
             "直接转 long 会静默截断并算错全部指标"
         )
     return y_true.long()
@@ -53,14 +54,17 @@ def _validate_inputs(y_pred_logits: torch.Tensor, labels: torch.Tensor) -> None:
     """统一校验 logits 与标签的配对关系，避免静默算出错误指标。
 
     校验项：
-    1. logits 必须是二维 [B, C]（一维或 [B, 1] 的 sigmoid 单 logit 会让 argmax 失去意义）
+    1. logits 必须是二维 [B, C]
+       （一维或 [B, 1] 的 sigmoid 单 logit 会让 argmax 失去意义）
     2. 标签不能为空
     3. 样本数必须一致
-    4. 标签取值必须落在 [0, C-1]（越界时 argmax 永远命中不了该类别，会静默返回偏低的准确率）
+    4. 标签取值必须落在 [0, C-1]
+       （越界时 argmax 永远命中不了该类别，会静默返回偏低的准确率）
     """
     if y_pred_logits.dim() != 2:
         raise ValueError(
-            f"y_pred_logits 必须是 [B, C] 的二维张量，实际 shape={tuple(y_pred_logits.shape)}；"
+            f"y_pred_logits 必须是 [B, C] 的二维张量，"
+            f"实际 shape={tuple(y_pred_logits.shape)}；"
             "若模型使用 sigmoid 单 logit 输出，请先转换为 [B, 2] 形式的 logits"
         )
     if labels.numel() == 0:
@@ -84,7 +88,10 @@ def _validate_inputs(y_pred_logits: torch.Tensor, labels: torch.Tensor) -> None:
         )
 
 
-def calculate_accuracy(y_pred_logits: torch.Tensor, y_true: torch.Tensor | np.ndarray | list) -> float:
+def calculate_accuracy(
+    y_pred_logits: torch.Tensor,
+    y_true: torch.Tensor | np.ndarray | list,
+) -> float:
     """准确率"""
     labels = _as_label_vector(y_true)
     _validate_inputs(y_pred_logits, labels)
@@ -93,9 +100,14 @@ def calculate_accuracy(y_pred_logits: torch.Tensor, y_true: torch.Tensor | np.nd
     return correct / float(labels.numel())
 
 
-def calculate_binary_prf(y_pred_logits: torch.Tensor, y_true: torch.Tensor | np.ndarray | list) -> tuple[float, float, float]:
+def calculate_binary_prf(
+    y_pred_logits: torch.Tensor,
+    y_true: torch.Tensor | np.ndarray | list,
+) -> tuple[float, float, float]:
     """二分类 precision, recall, f1-score（正类固定为 1）
-    当批次不存在正样本时，依靠 eps 防止除零报错，precision / recall 输出 0，课程项目场景可接受。
+
+    当批次不存在正样本时，依靠 eps 防止除零报错，
+    precision / recall 输出 0，课程项目场景可接受。
     """
     labels = _as_label_vector(y_true)
     _validate_inputs(y_pred_logits, labels)
@@ -116,20 +128,28 @@ def calculate_binary_prf(y_pred_logits: torch.Tensor, y_true: torch.Tensor | np.
 
 
 def calculate_ece(
-    y_pred_logits: torch.Tensor, y_true: torch.Tensor | np.ndarray | list, n_bins: int = 10
+    y_pred_logits: torch.Tensor,
+    y_true: torch.Tensor | np.ndarray | list,
+    n_bins: int = 10,
 ) -> float | None:
     """期望校准误差 ECE，校准指标骨架（第二轮实现）"""
     # TODO: 按 n_bins 等宽分箱，累加 |acc - conf| * 箱内占比
     return None
 
 
-def calculate_brier_score(y_pred_logits: torch.Tensor, y_true: torch.Tensor | np.ndarray | list) -> float | None:
+def calculate_brier_score(
+    y_pred_logits: torch.Tensor,
+    y_true: torch.Tensor | np.ndarray | list,
+) -> float | None:
     """Brier Score，校准指标骨架（第二轮实现）"""
     # TODO: 二分类用正类概率；多分类用 one-hot 的均方误差
     return None
 
 
-def calculate_nll(y_pred_logits: torch.Tensor, y_true: torch.Tensor | np.ndarray | list) -> float | None:
+def calculate_nll(
+    y_pred_logits: torch.Tensor,
+    y_true: torch.Tensor | np.ndarray | list,
+) -> float | None:
     """负对数似然 NLL，校准指标骨架（第二轮实现）"""
     # TODO: log_softmax 后取真实类别的负对数概率均值
     return None

@@ -90,7 +90,8 @@ def _stratified_indices(
         if count < 3:
             raise ValueError(
                 f"类别 {class_id} 只有 {count} 个样本，"
-                "无法保证 train / val / calibration 各至少 1 个，每个类别至少需要 3 个样本"
+                "无法保证 train / val / calibration 各至少 1 个，"
+                "每个类别至少需要 3 个样本"
             )
 
         # 先按比例取整，再夹到 [1, count-2] / [1, count-n_train-1]，
