@@ -1,141 +1,122 @@
 import json
+import logging
 import os
-import time
 from datetime import datetime
 
 import torch
-import torch.nn as nn
 import torch.optim as optim
+import torchvision
 from torch.utils.data import DataLoader
-from torchvision import transforms
 
 from src.data.dataset import get_medmnist_datasets
-from src.evaluation.metrics import calculate_accuracy
+from src.evaluation import calculate_accuracy
+from src.losses.ce_loss import cross_entropy_loss
+from src.models.simple_cnn import SimpleCNN
+from src.training.seed import seed_everything
 
+TRAIN_SEED = 0
+DATA_SPLIT_SEED = 42
+BATCH_SIZE = 32
+EPOCHS = 2
 
-def seed_everything(seed: int):
-    """全局训练种子，只控制模型、dataloader shuffle；不干预数据集划分"""
-    import random
-    import numpy as np
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
+seed_everything(TRAIN_SEED)
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
+timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+run_dir = f"outputs/runs/{timestamp}_ce_seed{TRAIN_SEED}"
+os.makedirs(run_dir, exist_ok=True)
 
-def main():
-    # ===================== 配置（完全对齐项目约定） =====================
-    TRAIN_SEED = 0
-    DATA_SPLIT_SEED = 42  # 仅用于val切分为val/calibration，固定42
-    BATCH_SIZE = 8
-    MAX_EPOCH = 2
-    MAX_TRAIN_STEPS_PER_EPOCH = 6  # 冒烟，每个epoch只跑前6个batch，不完整遍历数据集
-    METHOD = "ce"
+log_path = os.path.join(run_dir, "run.log")
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(levelname)s - %(message)s",
+    handlers=[
+        logging.FileHandler(log_path, encoding="utf-8"),
+        logging.StreamHandler(),
+    ],
+)
+logger = logging.getLogger(__name__)
 
-    seed_everything(TRAIN_SEED)
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    print(f"device: {device}, train_seed:{TRAIN_SEED}, data_split_seed:{DATA_SPLIT_SEED}")
+dataset_dict = get_medmnist_datasets(
+    data_flag="pneumoniamnist",
+    download=True,
+    transform=torchvision.transforms.ToTensor(),
+    seed=DATA_SPLIT_SEED,
+)
 
-    # ---------------------- 数据集加载（严格遵循B的接口文档） ----------------------
-    datasets = get_medmnist_datasets(
-        data_flag="pneumoniamnist",
-        download=True,
-        transform=transforms.ToTensor(),
-        seed=DATA_SPLIT_SEED
-    )
-    # 冒烟阶段：只取 train val，calibration test 完全不触碰
-    train_ds = datasets["train"]
-    val_ds = datasets["val"]
-    print(f"train size:{len(train_ds)}, val size:{len(val_ds)}")
+train_dataset = dataset_dict["train"]
+val_dataset = dataset_dict["val"]
+logger.info(f"train size: {len(train_dataset)}, val size: {len(val_dataset)}")
 
-    train_loader = DataLoader(train_ds, batch_size=BATCH_SIZE, shuffle=True, num_workers=0)
-    val_loader = DataLoader(val_ds, batch_size=BATCH_SIZE, shuffle=False, num_workers=0)
+train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True)
+val_loader = DataLoader(val_dataset, batch_size=BATCH_SIZE, shuffle=False)
 
-    # ---------------------- 简单CNN主干，PneumoniaMNIST二分类输出2维logits ----------------------
-    model = nn.Sequential(
-        nn.Conv2d(1, 16, kernel_size=3, padding=1),
-        nn.ReLU(),
-        nn.MaxPool2d(2),
-        nn.Conv2d(16, 32, kernel_size=3, padding=1),
-        nn.ReLU(),
-        nn.MaxPool2d(2),
-        nn.Flatten(),
-        nn.Linear(32 * 7 * 7, 2)
-    ).to(device)
+model = SimpleCNN(num_classes=2, in_channels=1).to(device)
+optimizer = optim.Adam(model.parameters(), lr=1e-3)
 
-    loss_fn = nn.CrossEntropyLoss()
-    optimizer = optim.Adam(model.parameters(), lr=1e-3)
+git_commit = "unknown"
 
-    # ---------------------- 输出目录 outputs/runs/ 约定 ----------------------
-    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    run_dir = os.path.join("outputs", "runs", f"{timestamp}_{METHOD}_seed{TRAIN_SEED}")
-    os.makedirs(run_dir, exist_ok=True)
+config_info = {
+    "timestamp": timestamp,
+    "seed_train": TRAIN_SEED,
+    "seed_split": DATA_SPLIT_SEED,
+    "batch_size": BATCH_SIZE,
+    "epochs": EPOCHS,
+    "git_commit": git_commit,
+    "pytorch_version": torch.__version__,
+    "cuda_available": torch.cuda.is_available(),
+    "cuda_version": torch.version.cuda if torch.cuda.is_available() else None,
+    "device": str(device),
+}
 
-    # config.json保存全部关键配置
-    config = {
-        "method": METHOD,
-        "train_seed": TRAIN_SEED,
-        "data_split_seed": DATA_SPLIT_SEED,
-        "batch_size": BATCH_SIZE,
-        "max_epoch": MAX_EPOCH,
-        "lr": 1e-3,
-        "device": device,
-        "train_dataset_len": len(train_ds),
-        "val_dataset_len": len(val_ds),
-    }
-    with open(os.path.join(run_dir, "config.json"), "w", encoding="utf‑8") as f:
-        json.dump(config, f, indent=2)
+config_json_path = os.path.join(run_dir, "config.json")
+with open(config_json_path, "w", encoding="utf-8") as f:
+    json.dump(config_info, f, indent=2)
 
-    csv_path = os.path.join(run_dir, "train_loss.csv")
-    # 写入CSV表头 method,seed,split,step,loss
-    with open(csv_path, "w", encoding="utf‑8") as f:
-        f.write("method,seed,split,step,loss\n")
+csv_path = os.path.join(run_dir, "train_loss.csv")
+with open(csv_path, "w", encoding="utf-8") as f:
+    f.write("method,seed,split,step,loss\n")
 
-    global_step = 0
+global_step = 0
+model.train()
 
-    # ===================== 训练循环（冒烟，少量step） =====================
-    for epoch in range(MAX_EPOCH):
-        model.train()
-        for batch_idx, (img, label) in enumerate(train_loader):
-            global_step += 1
-            img, label = img.to(device), label.to(device)
+for epoch in range(EPOCHS):
+    logger.info(f"Epoch {epoch + 1}/{EPOCHS}")
+    for batch_idx, (images, labels) in enumerate(train_loader):
+        images = images.to(device)
+        labels = labels.to(device)
 
-            logits = model(img)
-            loss = loss_fn(logits, label)
+        optimizer.zero_grad()
+        logits = model(images)
+        loss = cross_entropy_loss(logits, labels)
 
-            optimizer.zero_grad()
-            loss.backward()
-            optimizer.step()
+        loss.backward()
+        optimizer.step()
+        global_step += 1
 
-            # 写入csv train loss
-            with open(csv_path, "a", encoding="utf‑8") as f:
-                row = f"{METHOD},{TRAIN_SEED},train,{global_step},{loss.item():.6f}\n"
-                f.write(row)
+        with open(csv_path, "a", encoding="utf-8") as f:
+            f.write(f"ce,{TRAIN_SEED},train,{global_step},{loss.item():.6f}\n")
 
-            print(f"Epoch {epoch+1} step {global_step} | train loss {loss.item():.4f}")
+        if batch_idx % 5 == 0:
+            logger.info(f"step {global_step} loss: {loss.item():.4f}")
 
-            if batch_idx >= MAX_TRAIN_STEPS_PER_EPOCH -1:
-                break
+    model.eval()
+    val_loss_sum = 0.0
+    all_logits = []
+    all_labels = []
+    with torch.no_grad():
+        for images, labels in val_loader:
+            images = images.to(device)
+            labels = labels.to(device)
+            logits = model(images)
+            val_loss = cross_entropy_loss(logits, labels)
+            val_loss_sum += val_loss.item()
+            all_logits.append(logits)
+            all_labels.append(labels)
 
-        # -------- val 评估（只跑1个batch做冒烟校验，不完整遍历val集） --------
-        model.eval()
-        with torch.no_grad():
-            img_val, label_val = next(iter(val_loader))
-            img_val, label_val = img_val.to(device), label_val.to(device)
-            logits_val = model(img_val)
-            loss_val = loss_fn(logits_val, label_val)
-            acc_val = calculate_accuracy(logits_val, label_val)
-
-            with open(csv_path, "a", encoding="utf‑8") as f:
-                row = f"{METHOD},{TRAIN_SEED},val,{global_step},{loss_val.item():.6f}\n"
-                f.write(row)
-
-            print(f"---- val sample loss:{loss_val.item():.4f}, acc:{acc_val:.4f}")
-
-    print(f"\n✅ CE冒烟训练完成！输出目录：{run_dir}")
-    print("✅ 校验：没有访问calibration、test；未调用ECE/Brier等骨架函数")
-
-
-if __name__ == "__main__":
-    main()
+    val_logits = torch.cat(all_logits, dim=0)
+    val_labels = torch.cat(all_labels, dim=0)
+    val_acc = calculate_accuracy(val_logits, val_labels)
+    avg_val_loss = val_loss_sum / len(val_loader)
+    logger.info(f"val loss: {avg_val_loss:.4f}, val acc: {val_acc:.4f}")
+    model.train()
