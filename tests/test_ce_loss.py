@@ -15,6 +15,7 @@ def test_ce_runs_and_scalar():
     assert loss.ndim == 0
     assert loss.requires_grad
 
+
 def test_ce_binary_runs_and_scalar():
     logits = torch.tensor(
         [[2.0, 0.0], [0.5, 1.5]],
