@@ -39,9 +39,7 @@ def _as_label_vector(y_true: torch.Tensor | np.ndarray | list) -> torch.Tensor:
     if not torch.is_tensor(y_true):
         y_true = torch.as_tensor(y_true)
     y_true = y_true.reshape(-1)
-    if y_true.is_floating_point() and not bool(
-        torch.equal(y_true, y_true.round())
-    ):
+    if y_true.is_floating_point() and not bool(torch.equal(y_true, y_true.round())):
         raise ValueError(
             "y_true 必须是整数类别标签；检测到非整数浮点标签"
             "（如标签平滑 / mixup 的 soft label），"
