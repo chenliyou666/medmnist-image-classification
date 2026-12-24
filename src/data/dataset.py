@@ -1,15 +1,17 @@
 """
-数据集划分说明：
+数据集划分说明（与课程指导书一致）：
 1. 使用 MedMNIST 官方原始 split：
-   - 官方 train：进一步切分为 train / val / calibration
+   - 官方 train：全部作为 train，不再二次切分
+   - 官方 val：按标签分层划分为 val / calibration 两部分
    - 官方 test：直接作为最终测试集，**禁止用于调参、早停、拟合温度缩放 T**
 2. 子集用途：
    train：网络训练
    val：早停、选择训练 epoch
    calibration：仅用于拟合温度缩放 T，不参与训练
    test：仅做最终一次性评估
-3. 划分按标签**分层抽样**（stratified），固定随机种子 42 保证可复现；
-   使用 np.random.default_rng 而非 np.random.seed，避免污染进程全局随机状态
+3. 官方 val 再划分按标签**分层抽样**（stratified），默认 50%/50%，
+   固定随机种子 42 保证可复现；使用 np.random.default_rng 而非
+   np.random.seed，避免污染进程全局随机状态
 4. 输出约定（A 角色训练代码可直接对接）：
    - 每个数据集 __getitem__ 返回 (image, label)
    - image：默认是原始 PIL.Image（28x28），像素级变换（ToTensor / Normalize /
@@ -29,10 +31,8 @@ from medmnist import INFO
 from torch.utils.data import Dataset
 
 SEED = 42
-TRAIN_RATIO = 0.7
-VAL_RATIO = 0.15
-
-SPLIT_KEYS = ("train", "val", "calibration")
+# 官方 val 中划给 val 的比例；剩余部分作为 calibration
+VAL_RATIO = 0.5
 
 
 class LabeledSubset(Dataset):
@@ -67,43 +67,41 @@ def _flatten_label(target, index: int) -> int:
     return int(array[0])
 
 
-def _stratified_indices(
+def _stratified_val_calibration_indices(
     labels: np.ndarray,
     seed: int = SEED,
-    train_ratio: float = TRAIN_RATIO,
     val_ratio: float = VAL_RATIO,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """按类别分层切分出 train / val / calibration 的索引。
+) -> tuple[np.ndarray, np.ndarray]:
+    """按类别分层切分官方 val 为 val / calibration 的索引。
 
-    每个类别的样本数至少为 3，且保证三个子集各至少分到 1 个样本：
-    否则 val / calibration 会静默变成空集，导致早停失效、验证循环一次都不执行。
+    每个类别的样本数至少为 2，且保证两个子集各至少分到 1 个样本：
+    否则 calibration 会静默变成空集，导致温度 T 无法拟合。
     """
     if labels.size == 0:
         raise ValueError("labels 为空，无法进行分层划分")
 
     rng = np.random.default_rng(seed)
-    buckets: tuple[list, list, list] = ([], [], [])
+    val_parts: list = []
+    calib_parts: list = []
 
     for class_id in np.unique(labels):
         class_indices = rng.permutation(np.flatnonzero(labels == class_id))
         count = class_indices.size
-        if count < 3:
+        if count < 2:
             raise ValueError(
                 f"类别 {class_id} 只有 {count} 个样本，"
-                "无法保证 train / val / calibration 各至少 1 个，"
-                "每个类别至少需要 3 个样本"
+                "无法同时保证 val / calibration 各至少 1 个，"
+                "每个类别至少需要 2 个样本"
             )
 
-        # 先按比例取整，再夹到 [1, count-2] / [1, count-n_train-1]，
-        # 保证三个子集都非空，同时不超出该类别的样本总数
-        n_train = max(1, min(int(round(train_ratio * count)), count - 2))
-        n_val = max(1, min(int(round(val_ratio * count)), count - n_train - 1))
+        # 先按比例取整，再夹到 [1, count-1]，保证两个子集都非空
+        n_val = max(1, min(int(round(val_ratio * count)), count - 1))
+        val_parts.append(class_indices[:n_val])
+        calib_parts.append(class_indices[n_val:])
 
-        buckets[0].append(class_indices[:n_train])
-        buckets[1].append(class_indices[n_train : n_train + n_val])
-        buckets[2].append(class_indices[n_train + n_val :])
-
-    return tuple(np.sort(np.concatenate(part)) for part in buckets)
+    val_idx = np.sort(np.concatenate(val_parts))
+    calib_idx = np.sort(np.concatenate(calib_parts))
+    return val_idx, calib_idx
 
 
 def get_medmnist_datasets(
@@ -116,10 +114,10 @@ def get_medmnist_datasets(
     seed: int = SEED,
 ) -> dict[str, LabeledSubset]:
     """构建 train / val / calibration / test 四个子集。
-    > 实验口径说明：
-    > 本项目不直接使用 MedMNIST 自带的官方 val 划分；
-    > 而是对官方 train 集内部二次分层抽样，切分出 train / val / calibration。
-    > 官方test集单独保留，仅用于最终评估，禁止用于调参、早停。
+    > 实验口径说明（与课程指导书一致）：
+    > 官方 train 全部作为训练集；
+    > 官方 val 按标签分层划分为 val / calibration；
+    > 官方 test 集单独保留，仅用于最终评估，禁止用于调参、早停。
     > 当前PR仅完整验证 pneumoniamnist；dermamnist多分类指标后续迭代补充。
 
     Args:
@@ -129,7 +127,7 @@ def get_medmnist_datasets(
         target_transform: 作用于标签的变换，在标签展平之后执行
         size: 图像尺寸，None 或 28 表示原始 28x28
         as_rgb: 是否把灰度图转成 3 通道
-        seed: 划分随机种子，保证可复现
+        seed: 官方 val 再划分为 val / calibration 的随机种子
     """
     if data_flag not in INFO:
         raise KeyError(f"未知数据集 {data_flag}，可选：{sorted(INFO)}")
@@ -147,32 +145,35 @@ def get_medmnist_datasets(
         "download": download,
     }
 
-    # 加载官方训练集，在此基础上做二次划分
-    full_train = data_class(split="train", **build_kwargs)
+    # 官方训练集：全部作为 train，不再二次划分
+    train_dataset = data_class(split="train", **build_kwargs)
+    # 官方 val：按标签分层划分为 val / calibration
+    val_dataset = data_class(split="val", **build_kwargs)
     # 官方测试集，完全保留，不做任何切分
     test_dataset = data_class(split="test", **build_kwargs)
 
-    train_labels = np.asarray(full_train.labels).reshape(-1)
-    if train_labels.size != len(full_train):
+    val_labels = np.asarray(val_dataset.labels).reshape(-1)
+    if val_labels.size != len(val_dataset):
         raise ValueError(
-            f"标签数量 {train_labels.size} 与样本数 {len(full_train)} 不一致，"
+            f"标签数量 {val_labels.size} 与样本数 {len(val_dataset)} 不一致，"
             "该数据集可能不是单标签格式"
         )
 
-    train_idx, val_idx, calib_idx = _stratified_indices(train_labels, seed=seed)
+    val_idx, calib_idx = _stratified_val_calibration_indices(val_labels, seed=seed)
 
     return {
-        "train": LabeledSubset(full_train, train_idx),
-        "val": LabeledSubset(full_train, val_idx),
-        "calibration": LabeledSubset(full_train, calib_idx),
+        "train": LabeledSubset(train_dataset, range(len(train_dataset))),
+        "val": LabeledSubset(val_dataset, val_idx),
+        "calibration": LabeledSubset(val_dataset, calib_idx),
         "test": LabeledSubset(test_dataset, range(len(test_dataset))),
     }
 
 
 if __name__ == "__main__":
     datasets = get_medmnist_datasets("pneumoniamnist")
-    total_train = sum(len(datasets[key]) for key in SPLIT_KEYS)
-    for key in SPLIT_KEYS:
+    official_val = len(datasets["val"]) + len(datasets["calibration"])
+    print(f"train: {len(datasets['train'])} (official train, untouched)")
+    for key in ("val", "calibration"):
         size = len(datasets[key])
-        print(f"{key}: {size} ({size / total_train:.2%} of official train)")
+        print(f"{key}: {size} ({size / official_val:.2%} of official val)")
     print(f"test: {len(datasets['test'])} (official test split, untouched)")

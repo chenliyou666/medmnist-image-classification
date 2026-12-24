@@ -8,7 +8,10 @@ from PIL import Image
 from torch.utils.data import DataLoader
 from torchvision import transforms
 
-from src.data.dataset import _stratified_indices, get_medmnist_datasets
+from src.data.dataset import (
+    _stratified_val_calibration_indices,
+    get_medmnist_datasets,
+)
 from src.evaluation.metrics import (
     calculate_accuracy,
     calculate_binary_prf,
@@ -19,7 +22,9 @@ from src.evaluation.metrics import (
     calculate_risk,
 )
 
-# pneumoniamnist 官方 test split 的样本数，用来确认测试集没有被切分
+# pneumoniamnist 官方各 split 的样本数，用来确认划分没有被错误切分
+PNEUMONIA_OFFICIAL_TRAIN_SIZE = 4708
+PNEUMONIA_OFFICIAL_VAL_SIZE = 524
 PNEUMONIA_OFFICIAL_TEST_SIZE = 624
 
 
@@ -42,31 +47,31 @@ def test_dataset_subsets_non_empty(pneumonia_splits):
         assert len(pneumonia_splits[key]) > 0
 
 
-def test_dataset_split_ratio(pneumonia_splits):
-    """官方 train 上二次划分的比例应为 70% / 15% / 15%"""
-    train_size = len(pneumonia_splits["train"])
-    val_size = len(pneumonia_splits["val"])
-    calib_size = len(pneumonia_splits["calibration"])
-    total = train_size + val_size + calib_size
+def test_dataset_uses_official_splits(pneumonia_splits):
+    """官方 train 全量作 train；val / calibration 由官方 val 分层拆出"""
+    train = pneumonia_splits["train"]
+    val = pneumonia_splits["val"]
+    calib = pneumonia_splits["calibration"]
 
-    assert abs(train_size / total - 0.70) <= 0.02
-    assert abs(val_size / total - 0.15) <= 0.02
-    assert abs(calib_size / total - 0.15) <= 0.02
+    assert len(train) == PNEUMONIA_OFFICIAL_TRAIN_SIZE
+    assert val.dataset is calib.dataset
+    assert len(val.dataset) == PNEUMONIA_OFFICIAL_VAL_SIZE
+
+    total = len(val) + len(calib)
+    assert total == PNEUMONIA_OFFICIAL_VAL_SIZE
+    assert abs(len(val) / total - 0.50) <= 0.02
+    assert abs(len(calib) / total - 0.50) <= 0.02
 
 
 def test_dataset_indices_no_overlap(pneumonia_splits):
-    """train / val / calibration 三者索引互不重叠，且拼起来刚好覆盖整个 train"""
+    """train 覆盖官方 train；val / calibration 来自官方 val 且互不重叠"""
     train_idx = set(pneumonia_splits["train"].indices)
     val_idx = set(pneumonia_splits["val"].indices)
     calib_idx = set(pneumonia_splits["calibration"].indices)
 
-    assert train_idx.isdisjoint(val_idx)
-    assert train_idx.isdisjoint(calib_idx)
+    assert train_idx == set(range(PNEUMONIA_OFFICIAL_TRAIN_SIZE))
     assert val_idx.isdisjoint(calib_idx)
-
-    union = train_idx | val_idx | calib_idx
-    assert len(union) == len(train_idx) + len(val_idx) + len(calib_idx)
-    assert sorted(union) == list(range(len(union)))
+    assert val_idx | calib_idx == set(range(PNEUMONIA_OFFICIAL_VAL_SIZE))
 
 
 def test_test_split_is_official(pneumonia_splits):
@@ -224,31 +229,37 @@ def test_metrics_accept_int_float_labels():
     assert calculate_accuracy(torch.tensor([[0.9, 0.1]]), torch.tensor([0.0])) == 1.0
 
 
-def test_stratified_indices_small_class_raises():
-    """类别样本数少于 3 时必须报错，不能静默产生空的 val / calibration 子集"""
+def test_stratified_val_calibration_indices_small_class_raises():
+    """类别样本数少于 2 时必须报错，不能产生空的 calibration 子集"""
     with pytest.raises(ValueError):
-        _stratified_indices(np.array([0, 1]))
-
-    with pytest.raises(ValueError):
-        _stratified_indices(np.array([0, 0, 1, 1]))
+        _stratified_val_calibration_indices(np.array([0, 0, 0, 1]))
 
 
-def test_stratified_indices_all_subsets_non_empty():
-    """刚好 3 个样本的类别也要保证 train / val / calibration 各至少 1 个"""
-    labels = np.array([0, 0, 0, 1, 1, 1])
-    train_idx, val_idx, calib_idx = _stratified_indices(labels)
+def test_stratified_val_calibration_indices_all_subsets_non_empty():
+    """每类 2 个样本时也要保证 val / calibration 各至少 1 个"""
+    labels = np.array([0, 0, 1, 1, 2, 2])
+    val_idx, calib_idx = _stratified_val_calibration_indices(labels)
 
-    assert len(train_idx) >= 1
     assert len(val_idx) >= 1
     assert len(calib_idx) >= 1
-    assert len(train_idx) + len(val_idx) + len(calib_idx) == labels.size
-    # 三类索引互不重叠
-    assert set(train_idx).isdisjoint(val_idx)
-    assert set(train_idx).isdisjoint(calib_idx)
+    assert val_idx.size + calib_idx.size == labels.size
     assert set(val_idx).isdisjoint(calib_idx)
+    assert set(val_idx) | set(calib_idx) == set(range(labels.size))
+    for class_id in np.unique(labels):
+        assert np.any(labels[val_idx] == class_id)
+        assert np.any(labels[calib_idx] == class_id)
 
 
-def test_stratified_indices_empty_labels_raises():
+def test_stratified_val_calibration_indices_ratio():
+    """默认 50/50 分层：每类 4 个样本时两组各 2 个"""
+    labels = np.array([0] * 4 + [1] * 4)
+    val_idx, calib_idx = _stratified_val_calibration_indices(labels)
+
+    assert val_idx.size == 4
+    assert calib_idx.size == 4
+
+
+def test_stratified_val_calibration_indices_empty_labels_raises():
     """空标签必须给出可读的错误，而不是 np.concatenate 的晦涩报错"""
     with pytest.raises(ValueError, match="labels 为空"):
-        _stratified_indices(np.array([], dtype=int))
+        _stratified_val_calibration_indices(np.array([], dtype=int))
