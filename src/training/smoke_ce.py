@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import subprocess
 from datetime import datetime
 
 import torch
@@ -13,6 +14,18 @@ from src.evaluation import calculate_accuracy
 from src.losses.ce_loss import cross_entropy_loss
 from src.models.simple_cnn import SimpleCNN
 from src.training.seed import seed_everything
+
+
+def get_git_hash() -> str:
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"],
+            text=True,
+            stderr=subprocess.STDOUT
+        ).strip()
+    except Exception:
+        return "unknown"
+
 
 TRAIN_SEED = 0
 DATA_SPLIT_SEED = 42
@@ -54,7 +67,11 @@ val_loader = DataLoader(val_dataset, batch_size=BATCH_SIZE, shuffle=False)
 model = SimpleCNN(num_classes=2, in_channels=1).to(device)
 optimizer = optim.Adam(model.parameters(), lr=1e-3)
 
-git_commit = "unknown"
+git_commit = get_git_hash()
+
+gpu_name = None
+if torch.cuda.is_available():
+    gpu_name = torch.cuda.get_device_name(0)
 
 config_info = {
     "timestamp": timestamp,
@@ -66,6 +83,7 @@ config_info = {
     "pytorch_version": torch.__version__,
     "cuda_available": torch.cuda.is_available(),
     "cuda_version": torch.version.cuda if torch.cuda.is_available() else None,
+    "gpu_name": gpu_name,
     "device": str(device),
 }
 
