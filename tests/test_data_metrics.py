@@ -1,4 +1,6 @@
-"""单元测试：数据集划分 + 全套指标骨架（B 角色第一轮 PR）"""
+"""单元测试：数据集划分 + 全套评估指标"""
+
+import math
 
 import numpy as np
 import pytest
@@ -177,22 +179,81 @@ def test_binary_prf_rejects_multiclass():
         calculate_binary_prf(torch.randn(4, 7), torch.tensor([0, 1, 2, 3]))
 
 
-# ---------------------------------------------------------------- 指标骨架
+# ---------------------------------------------------------------- 校准与选择性指标
 
 
-# 说明：下面这组断言是"骨架期临时用例"。第二轮把函数实现成返回 float 后，
-# 应改为断言返回值在合理区间（例如 0 <= ece <= 1）。
-def test_metric_skeleton_returns_none():
-    logits = torch.tensor([[0.9, 0.1], [0.2, 0.8]])
+def test_ece_known_value_and_default_15_bins():
+    """手工构造 15-bin ECE，并确认默认不是 10 bins。"""
+    logit_69 = math.log(0.69 / 0.31)
+    logit_66 = math.log(0.66 / 0.34)
+    logits = torch.tensor(
+        [
+            [logit_69, 0.0],
+            [logit_69, 0.0],
+            [logit_66, 0.0],
+        ]
+    )
+    labels = torch.tensor([0, 0, 1])
+
+    # 15 bins: 两个 0.69 样本正确落在 bin10，一个 0.66 样本错误落在 bin9
+    expected_15 = (2 / 3) * abs(1.0 - 0.69) + (1 / 3) * abs(0.0 - 0.66)
+    assert abs(calculate_ece(logits, labels) - expected_15) < 1e-6
+
+    # 10 bins: 三个样本落在同一个 bin
+    expected_10 = abs(2 / 3 - (0.69 * 2 + 0.66) / 3)
+    assert abs(calculate_ece(logits, labels, n_bins=10) - expected_10) < 1e-6
+
+    # 多分类：3 类均匀概率，正确但置信度只有 1/3，ECE 为 2/3
+    assert abs(calculate_ece(torch.zeros(1, 3), torch.tensor([0])) - 2 / 3) < 1e-6
+
+
+def test_brier_score_binary_and_multiclass():
+    """二分类用正类概率，多分类用 one-hot 均方误差。"""
+    logit9 = math.log(9.0)
+    logits = torch.tensor([[logit9, 0.0], [0.0, logit9]])
     labels = torch.tensor([0, 1])
-    confidence = torch.tensor([0.9, 0.8])
-    tau = 0.5
+    assert abs(calculate_brier_score(logits, labels) - 0.01) < 1e-6
 
-    assert calculate_ece(logits, labels) is None
-    assert calculate_brier_score(logits, labels) is None
-    assert calculate_nll(logits, labels) is None
-    assert calculate_coverage(confidence, tau) is None
-    assert calculate_risk(confidence, logits, labels, tau) is None
+    expected_mc = ((2 / 3) ** 2 + (1 / 3) ** 2 + (1 / 3) ** 2) / 3
+    assert (
+        abs(calculate_brier_score(torch.zeros(1, 3), torch.tensor([0])) - expected_mc)
+        < 1e-6
+    )
+
+
+def test_nll_binary_and_multiclass():
+    """logits 全 0 时 NLL 等于 log(C)。"""
+    assert abs(calculate_nll(torch.zeros(1, 2), torch.tensor([0])) - math.log(2)) < 1e-6
+    assert abs(calculate_nll(torch.zeros(1, 3), torch.tensor([0])) - math.log(3)) < 1e-6
+
+
+def test_coverage_thresholds():
+    """Coverage(τ) = P(confidence >= τ)。"""
+    confidence = torch.tensor([0.9, 0.8, 0.3])
+    assert abs(calculate_coverage(confidence, 0.5) - 2 / 3) < 1e-6
+    assert calculate_coverage(confidence, 0.95) == 0.0
+    assert calculate_coverage(confidence, 0.3) == 1.0
+
+
+def test_coverage_rejects_invalid_confidence():
+    """空置信度或不在 [0,1] 的置信度必须报错。"""
+    with pytest.raises(ValueError):
+        calculate_coverage(torch.tensor([]), 0.5)
+    with pytest.raises(ValueError):
+        calculate_coverage(torch.tensor([0.9, 1.1]), 0.5)
+
+
+def test_risk_and_empty_accepted_set():
+    """Risk 只在满足阈值的子集上算错误率；无样本满足阈值时返回 None。"""
+    logits = torch.tensor([[2.0, 0.0], [0.0, 2.0], [2.0, 0.0]])
+    labels = torch.tensor([0, 0, 0])
+    confidence = torch.tensor([0.9, 0.8, 0.3])
+
+    assert abs(calculate_risk(logits, labels, confidence, 0.5) - 0.5) < 1e-6
+    assert calculate_risk(logits, labels, confidence, 0.95) is None
+
+    with pytest.raises(ValueError):
+        calculate_risk(logits, labels, torch.tensor([0.9, 0.8]), 0.5)
 
 
 # ---------------------------------------------------------------- 输入校验防回归
@@ -221,6 +282,15 @@ def test_metrics_reject_float_labels():
 
     with pytest.raises(ValueError):
         calculate_binary_prf(torch.randn(2, 2), np.array([[0.3], [0.9]]))
+
+
+def test_metrics_reject_nan_inf_labels():
+    """NaN/inf 标签必须显式报错，不能依赖转换后的静默结果。"""
+    logits = torch.randn(2, 2)
+    with pytest.raises(ValueError, match="NaN"):
+        calculate_accuracy(logits, torch.tensor([float("nan"), 0.0]))
+    with pytest.raises(ValueError, match="inf"):
+        calculate_accuracy(logits, torch.tensor([float("inf"), 0.0]))
 
 
 def test_metrics_accept_int_float_labels():
