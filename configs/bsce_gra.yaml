@@ -1,0 +1,13 @@
+seed: 0
+data_split_seed: 42
+batch_size: 32
+epochs: 10
+lr: 1.0e-3
+weight_decay: 1.0e-4
+num_classes: 2
+early_stop_patience: 5
+
+loss:
+  type: "bsce-gra"
+  alpha: 1.0
+  beta: 2.0
