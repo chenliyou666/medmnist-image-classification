@@ -19,9 +19,7 @@ from src.training.seed import seed_everything
 def get_git_hash() -> str:
     try:
         return subprocess.check_output(
-            ["git", "rev-parse", "HEAD"],
-            text=True,
-            stderr=subprocess.STDOUT
+            ["git", "rev-parse", "HEAD"], text=True, stderr=subprocess.STDOUT
         ).strip()
     except Exception:
         return "unknown"
