@@ -4,7 +4,7 @@ MedMNIST 医学图像分类 深度学习期末小组项目
 
 ## 项目目标
 
-在 PneumoniaMNIST（二分类）上比较 CE、Focal Loss 与 BSCE-GRA，完成分类性能、概率校准、风险-覆盖率与温度缩放评估。可选扩展 DermaMNIST（多分类）。
+在 PneumoniaMNIST（二分类）上比较 CE、Focal Loss 与 BSCE-GRA，完成分类性能、概率校准、风险-覆盖率与温度缩放评估。DermaMNIST 多分类留作未来工作，不在本项目当前范围。
 
 当前项目处于脚手架搭建阶段，具体模型、配置和入口命令以代码实现为准。
 
@@ -41,7 +41,7 @@ python -m pip install -e ".[dev]"
 
 ## 数据准备
 
-- 主数据集：PneumoniaMNIST（二分类）；可选扩展 DermaMNIST（多分类）。
+- 主数据集：PneumoniaMNIST（二分类）。DermaMNIST 多分类留作未来工作，不在本项目当前范围。
 - 使用 MedMNIST 官方划分：
   - 官方 train 全部作为训练集；
   - 官方 val 按标签分层 50%/50% 划分为 val 与 calibration；

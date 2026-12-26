@@ -123,6 +123,9 @@ def calculate_binary_prf(
 ) -> tuple[float, float, float]:
     """二分类 precision, recall, f1-score（正类固定为 1）
 
+    ⚠️ 仅限 PneumoniaMNIST 二分类使用；本项目不开展 DermaMNIST 多分类实验，
+    多分类场景留作未来工作。
+
     当批次不存在正样本时，依靠 eps 防止除零报错，
     precision / recall 输出 0，课程项目场景可接受。
     """
@@ -229,16 +232,14 @@ def calculate_coverage(confidence: torch.Tensor, threshold: float) -> float:
 
 
 def calculate_risk(
-    confidence: torch.Tensor,
     y_pred_logits: torch.Tensor,
     y_true: torch.Tensor | np.ndarray | list,
+    confidence: torch.Tensor,
     threshold: float,
 ) -> float | None:
     """Risk(τ) = E[ ŷ≠y | s≥τ ]。
 
     含义：置信度大于等于阈值的样本子集上的预测错误率
-    注意：参数顺序为 (confidence, y_pred_logits, y_true, threshold)，
-    与其余函数（logits 在首位）不同，调用时请按本签名传参。
     若没有任何样本满足 confidence >= threshold，返回 None（风险未定义），
     此时对应的 coverage 为 0。
     """

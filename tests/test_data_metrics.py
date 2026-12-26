@@ -249,11 +249,11 @@ def test_risk_and_empty_accepted_set():
     labels = torch.tensor([0, 0, 0])
     confidence = torch.tensor([0.9, 0.8, 0.3])
 
-    assert abs(calculate_risk(confidence, logits, labels, 0.5) - 0.5) < 1e-6
-    assert calculate_risk(confidence, logits, labels, 0.95) is None
+    assert abs(calculate_risk(logits, labels, confidence, 0.5) - 0.5) < 1e-6
+    assert calculate_risk(logits, labels, confidence, 0.95) is None
 
     with pytest.raises(ValueError):
-        calculate_risk(torch.tensor([0.9, 0.8]), logits, labels, 0.5)
+        calculate_risk(logits, labels, torch.tensor([0.9, 0.8]), 0.5)
 
 
 # ---------------------------------------------------------------- 输入校验防回归
