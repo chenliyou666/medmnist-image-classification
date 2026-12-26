@@ -51,20 +51,35 @@ python -m pip install -e ".[dev]"
 - 数据由 `medmnist` 自动下载，缓存于 `~/.medmnist`；数据集不提交到仓库。
 
 ## 训练
-
+运行四组损失的训练命令：
 ```bash
-# 待训练入口实现后补充
-```
+python -m src.training.train --config configs/ce.yaml
+python -m src.training.train --config configs/focal.yaml
+python -m src.training.train --config configs/bsce_gra.yaml
+python -m src.training.train --config configs/bsce_ablate.yaml
 
-后续说明 CE、Focal 和 BSCE-GRA 的启动命令，以及配置文件或命令行参数的含义。
+```
+训练输出存放路径：`outputs/runs/<timestamp>_<loss_type>/`
+输出文件说明：
+
+- `config.json`：本次运行完整配置快照
+- `run.log`：训练完整日志
+- `epoch_metrics.csv`：每个 epoch 的验证集全套指标
+- `best_model.pt`：基于验证集准确率筛选得到的最优模型权重
+- `val_pred.csv` / `calib_pred.csv` / `test_pred.csv`：三个数据集逐样本预测结果，包含完整 logits 列，供后续温度缩放、风险‑覆盖率、误差样本分析使用
+- `test_metrics.json`：训练结束后测试集最终评估指标
+
+运行说明：
+
+- **test 数据集仅在训练全部结束后做一次评估，全程不参与模型选择、早停、超参调优**；
+- 支持 `early_stop_patience` 早停功能，配置写为 `null` 即可关闭早停，完整跑完设定 epochs；
+- BSCE‑GRA 当前使用超参数 `alpha=1.0, beta=2.0`；
+- bsce‑ablate 消融实现：仅移除 `stop‑gradient` 操作，不确定性权重项完整保留，并非移除整个权重项。
 
 ## 评估
 
-```bash
-# 待评估入口实现后补充
-```
-
-后续说明如何读取固定检查点，以及输出的准确率、F1、混淆矩阵、校准误差等指标。
+后续补充独立评估脚本：读取保存好的检查点与预测文件，输出准确率、F1、混淆矩阵、校准误差等指标。
+现阶段可直接使用训练输出目录下的 `*_pred.csv`、`test_metrics.json` 做后续分析。
 
 ## 实验规范
 

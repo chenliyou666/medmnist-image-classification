@@ -273,9 +273,7 @@ def main():
             best_val_acc = val_acc
             patience_counter = 0
             torch.save(model.state_dict(), run_dir / "best_model.pt")
-            logger.info(
-                f"New best val acc {best_val_acc:.4f}, save best model."
-            )
+            logger.info(f"New best val acc {best_val_acc:.4f}, save best model.")
         else:
             patience_counter += 1
             if early_stop_patience is not None:

@@ -1,7 +1,7 @@
 import torch
 import torch.nn as nn
-
-from src.losses import BSCEGRA, BSCEGRA_Ablate
+import torch.nn.functional as F
+from src.losses import BSCEGRA, BSCEGRA_Ablate, FocalLoss
 
 
 def test_bsce_gra_gradient_stopgradient():
@@ -29,3 +29,16 @@ def test_bsce_gra_gradient_stopgradient():
     # 验证两组梯度不相等，证明detach起作用
     for g1, g2 in zip(grad_bsce_gra, grad_ablate):
         assert not torch.allclose(g1, g2), "BSCE‑GRA与ablation版本梯度应当不一致"
+
+
+def test_focal_loss_basic():
+    torch.manual_seed(42)
+    loss_fn_gamma0 = FocalLoss(gamma=0.0)
+    logits = torch.tensor([[1.2, -0.3], [0.4, 2.1]])
+    labels = torch.tensor([0, 1])
+
+    focal_out = loss_fn_gamma0(logits, labels)
+    ce_out = F.cross_entropy(logits, labels)
+
+    torch.testing.assert_close(focal_out, ce_out, rtol=1e-5, atol=1e-5)
+    assert focal_out.dim() == 0
