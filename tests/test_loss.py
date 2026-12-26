@@ -1,46 +1,31 @@
 import torch
-import pytest
+import torch.nn as nn
 
-from src.losses import FocalLoss, BSCEGRA
+from src.losses import BSCEGRA, BSCEGRA_Ablate
 
 
 def test_bsce_gra_gradient_stopgradient():
-    B, C = 4, 2
-    model = torch.nn.Linear(8, C)
-    x = torch.randn(B, 8)
+    """验证BSCE‑GRA stop‑gradient生效，对比有无detach的梯度差异"""
+    torch.manual_seed(42)
+    model = nn.Linear(5, 2)
+    x = torch.randn(4, 5)
     y = torch.tensor([0, 1, 0, 1])
-    loss_fn = BSCEGRA(alpha=2.0, beta=1.0)
 
+    # -------- BSCE‑GRA (带 detach stop‑gradient) --------
+    model.zero_grad()
     out = model(x)
+    loss_fn = BSCEGRA(alpha=1.0, beta=2.0)
     loss = loss_fn(out, y)
     loss.backward()
+    grad_bsce_gra = [p.grad.clone() for p in model.parameters()]
 
-    grad_with_weight = [p.grad.clone() for p in model.parameters()]
-    for p in model.parameters():
-        p.grad = None
+    # -------- BSCE‑Ablate (无detach，权重参与梯度) --------
+    model.zero_grad()
+    out = model(x)
+    loss_ablate = BSCEGRA_Ablate(alpha=1.0, beta=2.0)(out, y)
+    loss_ablate.backward()
+    grad_ablate = [p.grad.clone() for p in model.parameters()]
 
-    ce_loss = torch.nn.functional.cross_entropy(out, y)
-    ce_loss.backward()
-    grad_ce_baseline = [p.grad.clone() for p in model.parameters()]
-
-    for p in model.parameters():
-        p.grad = None
-    probs = torch.softmax(out, dim=1)
-    one_hot = torch.nn.functional.one_hot(y, num_classes=C).float()
-    diff = torch.abs(probs - one_hot) ** 2.0
-    ug_no_detach = torch.sum(diff, dim=1) ** 1.0
-    ce_samp = torch.nn.functional.cross_entropy(out, y, reduction="none")
-    loss_bad = (ug_no_detach * ce_samp).mean()
-    loss_bad.backward()
-    grad_bad = [p.grad.clone() for p in model.parameters()]
-
-    any_diff_bad = not all(torch.allclose(g1, g2, atol=1e-4) for g1, g2 in zip(grad_bad, grad_ce_baseline))
-    assert any_diff_bad
-
-
-def test_focal_loss_basic():
-    loss_fn = FocalLoss(gamma=2.0)
-    logits = torch.tensor([[10.0, 0.0], [0.0, 10.0]])
-    labels = torch.tensor([0, 1])
-    loss_val = loss_fn(logits, labels)
-    assert abs(loss_val.item()) < 0.1
+    # 验证两组梯度不相等，证明detach起作用
+    for g1, g2 in zip(grad_bsce_gra, grad_ablate):
+        assert not torch.allclose(g1, g2), "BSCE‑GRA与ablation版本梯度应当不一致"

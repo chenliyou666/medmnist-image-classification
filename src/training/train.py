@@ -1,4 +1,5 @@
 import argparse
+import csv
 import json
 import logging
 import subprocess
@@ -21,7 +22,7 @@ from src.evaluation.metrics import (
     calculate_ece,
     calculate_nll,
 )
-from src.losses import BSCEGRA, FocalLoss
+from src.losses import BSCEGRA, BSCEGRA_Ablate, FocalLoss
 from src.models.simple_cnn import SimpleCNN
 from src.training.seed import seed_everything
 
@@ -49,9 +50,58 @@ def get_loss_fn(cfg: dict[str, Any]) -> nn.Module:
     elif loss_type == "focal":
         return FocalLoss(gamma=cfg["loss"]["gamma"])
     elif loss_type == "bsce-gra":
-        return BSCEGRA()
+        alpha = cfg["loss"]["alpha"]
+        beta = cfg["loss"]["beta"]
+        return BSCEGRA(alpha=alpha, beta=beta)
+    elif loss_type == "bsce-ablate":
+        alpha = cfg["loss"]["alpha"]
+        beta = cfg["loss"]["beta"]
+        return BSCEGRA_Ablate(alpha=alpha, beta=beta)
     else:
         raise ValueError(f"Unknown loss type: {loss_type}")
+
+
+def run_inference(model, loader, device):
+    """通用推理函数：返回 sample_id, y_true, logits, pred, confidence"""
+    sample_ids = []
+    y_true_list = []
+    logits_list = []
+    pred_list = []
+    conf_list = []
+    with torch.no_grad():
+        for idx_batch, (x, y) in enumerate(loader):
+            start = idx_batch * loader.batch_size
+            batch_len = x.shape[0]
+            batch_ids = list(range(start, start + batch_len))
+
+            x, y = x.to(device), y.to(device)
+            logits = model(x)
+            probs = logits.softmax(dim=1)
+            conf, pred = probs.max(dim=1)
+
+            sample_ids.extend(batch_ids)
+            y_true_list.extend(y.cpu().tolist())
+            logits_list.append(logits.cpu())
+            pred_list.extend(pred.cpu().tolist())
+            conf_list.extend(conf.cpu().tolist())
+
+    logits_all = torch.cat(logits_list, dim=0)
+    return sample_ids, y_true_list, logits_all, pred_list, conf_list
+
+
+def write_pred_csv(save_path, sample_ids, y_true, logits_tensor, pred, conf):
+    num_classes = logits_tensor.shape[-1]
+    with save_path.open("w", encoding="utf-8") as f:
+        header_cols = ["sample_id", "y_true"]
+        header_cols.extend([f"logit_{c}" for c in range(num_classes)])
+        header_cols.extend(["y_pred", "confidence"])
+        f.write(",".join(header_cols) + "\n")
+        for sid, yt, logit_row, yp, cf in zip(
+            sample_ids, y_true, logits_tensor, pred, conf
+        ):
+            logit_str = ",".join([f"{v:.6f}" for v in logit_row.tolist()])
+            line = f"{sid},{yt},{logit_str},{yp},{cf:.8f}\n"
+            f.write(line)
 
 
 def main():
@@ -84,7 +134,7 @@ def main():
 
     train_ds = ds_dict["train"]
     val_ds = ds_dict["val"]
-    calib_ds = ds_dict["calibration"]  # noqa: F841
+    calib_ds = ds_dict["calibration"]
     test_ds = ds_dict["test"]
 
     train_loader = DataLoader(
@@ -95,6 +145,12 @@ def main():
     )
     val_loader = DataLoader(
         val_ds,
+        batch_size=cfg["batch_size"],
+        shuffle=False,
+        num_workers=0,
+    )
+    calib_loader = DataLoader(
+        calib_ds,
         batch_size=cfg["batch_size"],
         shuffle=False,
         num_workers=0,
@@ -115,7 +171,10 @@ def main():
     )
 
     max_epoch = cfg["epochs"]
-    best_val_acc = 0.0
+    # 读取早停配置，不存在为None，关闭早停
+    early_stop_patience = cfg.get("early_stop_patience", None)
+    best_val_acc = -1.0
+    patience_counter = 0
 
     # 准备 epoch 指标 csv
     epoch_csv_path = run_dir / "epoch_metrics.csv"
@@ -130,7 +189,6 @@ def main():
         "val_brier",
         "val_nll",
     ]
-    import csv
 
     with epoch_csv_path.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=header)
@@ -210,36 +268,76 @@ def main():
             writer = csv.DictWriter(f, fieldnames=header)
             writer.writerow(row)
 
+        # ==========早停核心逻辑==========
         if val_acc > best_val_acc:
             best_val_acc = val_acc
+            patience_counter = 0
             torch.save(model.state_dict(), run_dir / "best_model.pt")
+            logger.info(
+                f"New best val acc {best_val_acc:.4f}, save best model."
+            )
+        else:
+            patience_counter += 1
+            if early_stop_patience is not None:
+                logger.info(
+                    f"Val acc not improved. "
+                    f"patience {patience_counter}/{early_stop_patience}"
+                )
 
-    # 全部训练结束后跑一次 test
+        if early_stop_patience is not None and patience_counter >= early_stop_patience:
+            logger.info(f"Early stop triggered at epoch {epoch + 1}")
+            break
+        # ==========早停结束==========
+
+    # 全部训练结束后推理 val / calibration / test
     model.load_state_dict(torch.load(run_dir / "best_model.pt", weights_only=True))
     model.eval()
 
-    test_logits_list = []
-    test_labels_list = []
-    test_conf_list = []
-    with torch.no_grad():
-        for x, y in test_loader:
-            x, y = x.to(device), y.to(device)
-            logits = model(x)
-            conf = logits.softmax(dim=1).max(dim=1).values
-            test_logits_list.append(logits.cpu())
-            test_labels_list.append(y.cpu())
-            test_conf_list.append(conf.cpu())
+    # val
+    val_sample_ids, val_y_true, val_logits, val_pred, val_conf = run_inference(
+        model, val_loader, device
+    )
+    write_pred_csv(
+        run_dir / "val_pred.csv",
+        val_sample_ids,
+        val_y_true,
+        val_logits,
+        val_pred,
+        val_conf,
+    )
 
-    test_logits = torch.cat(test_logits_list, dim=0)
-    test_y_true = torch.cat(test_labels_list, dim=0)
-    test_conf = torch.cat(test_conf_list, dim=0)
-    test_pred = test_logits.argmax(dim=1)
+    # calibration
+    calib_sample_ids, calib_y_true, calib_logits, calib_pred, calib_conf = (
+        run_inference(model, calib_loader, device)
+    )
+    write_pred_csv(
+        run_dir / "calib_pred.csv",
+        calib_sample_ids,
+        calib_y_true,
+        calib_logits,
+        calib_pred,
+        calib_conf,
+    )
 
-    test_acc = calculate_accuracy(test_logits, test_y_true)
-    precision, recall, f1 = calculate_binary_prf(test_logits, test_y_true)
-    ece = calculate_ece(test_logits, test_y_true)
-    brier = calculate_brier_score(test_logits, test_y_true)
-    nll = calculate_nll(test_logits, test_y_true)
+    # test
+    test_sample_ids, test_y_true, test_logits, test_pred, test_conf = run_inference(
+        model, test_loader, device
+    )
+    write_pred_csv(
+        run_dir / "test_pred.csv",
+        test_sample_ids,
+        test_y_true,
+        test_logits,
+        test_pred,
+        test_conf,
+    )
+
+    # 计算test全套指标
+    test_acc = calculate_accuracy(test_logits, torch.tensor(test_y_true))
+    precision, recall, f1 = calculate_binary_prf(test_logits, torch.tensor(test_y_true))
+    ece = calculate_ece(test_logits, torch.tensor(test_y_true))
+    brier = calculate_brier_score(test_logits, torch.tensor(test_y_true))
+    nll = calculate_nll(test_logits, torch.tensor(test_y_true))
 
     logger.info("===== Test Final Metrics =====")
     logger.info(f"Accuracy: {test_acc:.4f}")
@@ -250,13 +348,20 @@ def main():
     logger.info(f"Brier Score: {brier:.4f}")
     logger.info(f"NLL: {nll:.4f}")
 
-    pred_csv = run_dir / "test_pred.csv"
-    with pred_csv.open("w", encoding="utf-8") as f:
-        f.write("y_true,y_pred,confidence\n")
-        for lbl, pred, conf in zip(test_y_true, test_pred, test_conf):
-            f.write(f"{lbl.item()},{pred.item()},{conf.item():.8f}\n")
+    # 输出 test_metrics.json
+    test_metrics = {
+        "accuracy": float(test_acc),
+        "precision": float(precision),
+        "recall": float(recall),
+        "f1": float(f1),
+        "ece": float(ece),
+        "brier": float(brier),
+        "nll": float(nll),
+    }
+    with (run_dir / "test_metrics.json").open("w", encoding="utf-8") as f:
+        json.dump(test_metrics, f, indent=2)
 
-    logger.info(f"Wrote test prediction csv -> {pred_csv}")
+    logger.info(f"Wrote val/calib/test pred csv and test_metrics.json -> {run_dir}")
 
 
 if __name__ == "__main__":
