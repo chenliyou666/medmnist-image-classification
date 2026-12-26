@@ -8,6 +8,7 @@ class BSCEGRA(nn.Module):
     BSCE‑GRA: Uncertainty‑Weighted Gradients for Model Calibration
     stop-gradient(detach) on uncertainty weight, only weight gradient of CE.
     """
+
     def __init__(self, alpha: float, beta: float):
         super().__init__()
         self.alpha = alpha

@@ -1,12 +1,9 @@
-loss:
-  type: "ce"
-
+seed: 0
+data_split_seed: 42
 batch_size: 32
-lr: 1.0e-3
-weight_decay: 1.0e-4
-max_epoch: 3
-early_stop_patience: 10
-num_workers: 2
-
-output:
-  base_dir: "./outputs"
+epochs: 2
+lr: 0.001
+weight_decay: 0.0001
+num_classes: 2
+loss:
+  type: ce

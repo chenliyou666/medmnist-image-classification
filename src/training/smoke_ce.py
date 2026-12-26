@@ -10,7 +10,13 @@ import torchvision
 from torch.utils.data import DataLoader
 
 from src.data.dataset import get_medmnist_datasets
-from src.evaluation import calculate_accuracy
+from src.evaluation import (
+    calculate_accuracy,
+    calculate_binary_prf,
+    calculate_brier_score,
+    calculate_ece,
+    calculate_nll,
+)
 from src.losses.ce_loss import cross_entropy_loss
 from src.models.simple_cnn import SimpleCNN
 from src.training.seed import seed_everything
@@ -89,15 +95,37 @@ config_json_path = os.path.join(run_dir, "config.json")
 with open(config_json_path, "w", encoding="utf-8") as f:
     json.dump(config_info, f, indent=2)
 
-csv_path = os.path.join(run_dir, "train_loss.csv")
-with open(csv_path, "w", encoding="utf-8") as f:
+# 你原来的 step 粒度 train_loss.csv 保留不变
+csv_step_path = os.path.join(run_dir, "train_loss.csv")
+with open(csv_step_path, "w", encoding="utf-8") as f:
     f.write("method,seed,split,step,loss\n")
+
+# 新增：按 epoch 保存全套验证指标
+epoch_csv_path = os.path.join(run_dir, "epoch_metrics.csv")
+header = [
+    "epoch",
+    "avg_train_loss",
+    "val_acc",
+    "val_precision",
+    "val_recall",
+    "val_f1",
+    "val_ece",
+    "val_brier",
+    "val_nll",
+]
+with open(epoch_csv_path, "w", newline="", encoding="utf-8") as f:
+    import csv
+
+    writer = csv.DictWriter(f, fieldnames=header)
+    writer.writeheader()
 
 global_step = 0
 model.train()
 
 for epoch in range(EPOCHS):
     logger.info(f"Epoch {epoch + 1}/{EPOCHS}")
+    train_loss_sum = 0.0
+
     for batch_idx, (images, labels) in enumerate(train_loader):
         images = images.to(device)
         labels = labels.to(device)
@@ -109,12 +137,15 @@ for epoch in range(EPOCHS):
         loss.backward()
         optimizer.step()
         global_step += 1
+        train_loss_sum += loss.item()
 
-        with open(csv_path, "a", encoding="utf-8") as f:
+        with open(csv_step_path, "a", encoding="utf-8") as f:
             f.write(f"ce,{TRAIN_SEED},train,{global_step},{loss.item():.6f}\n")
 
         if batch_idx % 5 == 0:
             logger.info(f"step {global_step} loss: {loss.item():.4f}")
+
+    avg_train_loss = train_loss_sum / len(train_loader)
 
     model.eval()
     val_loss_sum = 0.0
@@ -132,7 +163,37 @@ for epoch in range(EPOCHS):
 
     val_logits = torch.cat(all_logits, dim=0)
     val_labels = torch.cat(all_labels, dim=0)
+
+    # 计算全套指标
     val_acc = calculate_accuracy(val_logits, val_labels)
+    val_prec, val_rec, val_f1 = calculate_binary_prf(val_logits, val_labels)
+    val_ece = calculate_ece(val_logits, val_labels)
+    val_brier = calculate_brier_score(val_logits, val_labels)
+    val_nll = calculate_nll(val_logits, val_labels)
+
     avg_val_loss = val_loss_sum / len(val_loader)
-    logger.info(f"val loss: {avg_val_loss:.4f}, val acc: {val_acc:.4f}")
+    logger.info(
+        f"val loss: {avg_val_loss:.4f}, val acc: {val_acc:.4f}, "
+        f"prec: {val_prec:.4f}, rec: {val_rec:.4f}, f1: {val_f1:.4f}, "
+        f"ECE: {val_ece:.4f}, Brier: {val_brier:.4f}, NLL: {val_nll:.4f}"
+    )
+
+    # 写入 epoch_metrics.csv
+    import csv
+
+    row = {
+        "epoch": epoch + 1,
+        "avg_train_loss": avg_train_loss,
+        "val_acc": val_acc,
+        "val_precision": val_prec,
+        "val_recall": val_rec,
+        "val_f1": val_f1,
+        "val_ece": val_ece,
+        "val_brier": val_brier,
+        "val_nll": val_nll,
+    }
+    with open(epoch_csv_path, "a", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=header)
+        writer.writerow(row)
+
     model.train()

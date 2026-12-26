@@ -1,6 +1,7 @@
 import argparse
 import json
 import logging
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -10,6 +11,7 @@ import torch
 import torch.nn as nn
 import yaml
 from torch.utils.data import DataLoader
+from torchvision import transforms
 
 from src.data.dataset import get_medmnist_datasets
 from src.evaluation.metrics import (
@@ -24,6 +26,15 @@ from src.models.simple_cnn import SimpleCNN
 from src.training.seed import seed_everything
 
 logger = logging.getLogger(__name__)
+
+
+def get_git_hash() -> str:
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], text=True, stderr=subprocess.STDOUT
+        ).strip()
+    except Exception:
+        return "unknown"
 
 
 def load_yaml_config(config_path: Path) -> dict[str, Any]:
@@ -67,9 +78,14 @@ def main():
         ],
     )
 
-    train_ds, val_ds, test_ds = get_medmnist_datasets(
-        seed=cfg["data_split_seed"]
-    )
+    # 统一转换 PIL Image -> Tensor
+    tf = transforms.Compose([transforms.ToTensor()])
+    ds_dict = get_medmnist_datasets(seed=cfg["data_split_seed"], transform=tf)
+
+    train_ds = ds_dict["train"]
+    val_ds = ds_dict["val"]
+    calib_ds = ds_dict["calibration"]  # noqa: F841
+    test_ds = ds_dict["test"]
 
     train_loader = DataLoader(
         train_ds,
@@ -101,9 +117,46 @@ def main():
     max_epoch = cfg["epochs"]
     best_val_acc = 0.0
 
+    # 准备 epoch 指标 csv
+    epoch_csv_path = run_dir / "epoch_metrics.csv"
+    header = [
+        "epoch",
+        "avg_train_loss",
+        "val_acc",
+        "val_precision",
+        "val_recall",
+        "val_f1",
+        "val_ece",
+        "val_brier",
+        "val_nll",
+    ]
+    import csv
+
+    with epoch_csv_path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=header)
+        writer.writeheader()
+
+    git_commit = get_git_hash()
+    gpu_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else None
+
+    # 扩充 config，对齐 smoke 的信息
+    config_info = {
+        **cfg,
+        "timestamp": timestamp,
+        "git_commit": git_commit,
+        "pytorch_version": torch.__version__,
+        "cuda_available": torch.cuda.is_available(),
+        "cuda_version": torch.version.cuda if torch.cuda.is_available() else None,
+        "gpu_name": gpu_name,
+        "device": str(device),
+    }
+
+    with (run_dir / "config.json").open("w", encoding="utf-8") as f:
+        json.dump(config_info, f, indent=2)
+
     for epoch in range(max_epoch):
         model.train()
-        total_loss = 0.0
+        total_train_loss = 0.0
         for x, y in train_loader:
             x, y = x.to(device), y.to(device)
             optimizer.zero_grad()
@@ -111,34 +164,57 @@ def main():
             loss = loss_fn(logits, y)
             loss.backward()
             optimizer.step()
-            total_loss += loss.item()
+            total_train_loss += loss.item()
+
+        avg_train_loss = total_train_loss / len(train_loader)
 
         model.eval()
-        val_preds = []
-        val_labels = []
-        val_logits_list = []
+        all_logits = []
+        all_labels = []
         with torch.no_grad():
             for x, y in val_loader:
                 x, y = x.to(device), y.to(device)
                 logits = model(x)
-                val_logits_list.append(logits.cpu())
-                val_preds.append(logits.argmax(dim=1).cpu())
-                val_labels.append(y.cpu())
+                all_logits.append(logits.cpu())
+                all_labels.append(y.cpu())
 
-        val_y_true = torch.cat(val_labels, dim=0)
-        val_pred = torch.cat(val_preds, dim=0)
+        val_logits = torch.cat(all_logits, dim=0)
+        val_y_true = torch.cat(all_labels, dim=0)
 
-        val_acc = calculate_accuracy(val_pred, val_y_true)
+        val_acc = calculate_accuracy(val_logits, val_y_true)
+        val_prec, val_rec, val_f1 = calculate_binary_prf(val_logits, val_y_true)
+        val_ece = calculate_ece(val_logits, val_y_true)
+        val_brier = calculate_brier_score(val_logits, val_y_true)
+        val_nll = calculate_nll(val_logits, val_y_true)
+
         logger.info(
-            f"Epoch {epoch:03d} | Train loss: {total_loss:.4f} "
-            f"| Val acc: {val_acc:.4f}"
+            f"Epoch {epoch + 1:03d} | Train loss: {avg_train_loss:.4f} "
+            f"| Val acc: {val_acc:.4f}, prec: {val_prec:.4f}, rec: {val_rec:.4f}, "
+            f"f1: {val_f1:.4f}, ECE: {val_ece:.4f}, "
+            f"Brier: {val_brier:.4f}, NLL: {val_nll:.4f}"
         )
+
+        # 写入 epoch 指标
+        row = {
+            "epoch": epoch + 1,
+            "avg_train_loss": avg_train_loss,
+            "val_acc": val_acc,
+            "val_precision": val_prec,
+            "val_recall": val_rec,
+            "val_f1": val_f1,
+            "val_ece": val_ece,
+            "val_brier": val_brier,
+            "val_nll": val_nll,
+        }
+        with epoch_csv_path.open("a", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=header)
+            writer.writerow(row)
 
         if val_acc > best_val_acc:
             best_val_acc = val_acc
             torch.save(model.state_dict(), run_dir / "best_model.pt")
 
-    # 只在全部训练结束后跑一次 test
+    # 全部训练结束后跑一次 test
     model.load_state_dict(torch.load(run_dir / "best_model.pt", weights_only=True))
     model.eval()
 
@@ -159,8 +235,8 @@ def main():
     test_conf = torch.cat(test_conf_list, dim=0)
     test_pred = test_logits.argmax(dim=1)
 
-    test_acc = calculate_accuracy(test_pred, test_y_true)
-    precision, recall, f1 = calculate_binary_prf(test_pred, test_y_true)
+    test_acc = calculate_accuracy(test_logits, test_y_true)
+    precision, recall, f1 = calculate_binary_prf(test_logits, test_y_true)
     ece = calculate_ece(test_logits, test_y_true)
     brier = calculate_brier_score(test_logits, test_y_true)
     nll = calculate_nll(test_logits, test_y_true)
@@ -174,7 +250,6 @@ def main():
     logger.info(f"Brier Score: {brier:.4f}")
     logger.info(f"NLL: {nll:.4f}")
 
-    # 保存预测结果
     pred_csv = run_dir / "test_pred.csv"
     with pred_csv.open("w", encoding="utf-8") as f:
         f.write("y_true,y_pred,confidence\n")
@@ -182,10 +257,6 @@ def main():
             f.write(f"{lbl.item()},{pred.item()},{conf.item():.8f}\n")
 
     logger.info(f"Wrote test prediction csv -> {pred_csv}")
-
-    # 保存 config
-    with (run_dir / "config.json").open("w", encoding="utf-8") as f:
-        json.dump(cfg, f, indent=2)
 
 
 if __name__ == "__main__":
