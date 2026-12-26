@@ -137,6 +137,10 @@ def main():
     calib_ds = ds_dict["calibration"]
     test_ds = ds_dict["test"]
 
+    logger.info(f"[DATASET] train size = {len(train_ds)}")
+    logger.info(f"[DATASET] val size = {len(val_ds)}")
+    logger.info(f"[DATASET] calibration size = {len(calib_ds)}, test size = {len(test_ds)}")
+
     train_loader = DataLoader(
         train_ds,
         batch_size=cfg["batch_size"],
@@ -222,7 +226,7 @@ def main():
             loss = loss_fn(logits, y)
             loss.backward()
             optimizer.step()
-            total_train_loss += loss.item()
+            total_train_loss += loss.detach().item()
 
         avg_train_loss = total_train_loss / len(train_loader)
 
