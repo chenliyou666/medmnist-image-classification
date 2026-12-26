@@ -5,7 +5,7 @@ epochs: 10
 lr: 0.001
 weight_decay: 0.0001
 num_classes: 2
-early_stop_patience: null
+early_stop_patience: 5
 
 loss:
   type: ce
