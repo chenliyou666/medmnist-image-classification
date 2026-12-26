@@ -1,4 +1,4 @@
-seed: 42
+seed: 123
 data_split_seed: 42
 batch_size: 32
 epochs: 10
