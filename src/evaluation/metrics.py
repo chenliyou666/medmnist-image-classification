@@ -1,9 +1,9 @@
 """
 评估指标实现（B 角色）
 指标清单：
-基础分类指标：accuracy, precision, recall, f1
-校准指标：ECE, Brier Score, NLL
-选择性预测指标：Coverage, Risk
+基础分类指标：accuracy, precision, recall, f1, AUROC, Macro-F1
+校准指标：ECE, Brier Score, NLL, reliability bins
+选择性预测指标：Coverage, Risk, Risk-Coverage, AURC, AUGRC
 输入约定：
 y_pred_logits: torch.Tensor [B, C] 模型原始 logits
 y_true: torch.Tensor [B] 或 [B, 1]，函数内部统一展平为 [B] 的 long 张量
@@ -15,15 +15,23 @@ threshold: float 置信度阈值 τ
 import numpy as np
 import torch
 import torch.nn.functional as F
+from sklearn.metrics import f1_score, roc_auc_score
 
 __all__ = [
     "calculate_accuracy",
+    "calculate_auroc",
+    "calculate_augrc",
+    "calculate_aurc",
     "calculate_binary_prf",
     "calculate_brier_score",
     "calculate_coverage",
     "calculate_ece",
+    "calculate_macro_f1",
     "calculate_nll",
+    "calculate_reliability_bins",
     "calculate_risk",
+    "calculate_risk_at_coverage",
+    "calculate_risk_coverage_curve",
 ]
 
 
@@ -147,6 +155,92 @@ def calculate_binary_prf(
     return precision.item(), recall.item(), f1.item()
 
 
+def calculate_auroc(
+    y_pred_logits: torch.Tensor,
+    y_true: torch.Tensor | np.ndarray | list,
+) -> float:
+    """二分类 AUROC（正类固定为 1）。"""
+    labels = _as_label_vector(y_true)
+    _validate_inputs(y_pred_logits, labels)
+    if y_pred_logits.size(1) != 2:
+        raise ValueError("calculate_auroc 只支持二分类 logits，形状必须是 [B, 2]")
+    if torch.unique(labels).numel() < 2:
+        raise ValueError("calculate_auroc 需要同时包含正类和负类标签")
+
+    positive_scores = torch.softmax(y_pred_logits.detach(), dim=1)[:, 1]
+    return float(
+        roc_auc_score(
+            labels.cpu().numpy(),
+            positive_scores.cpu().numpy(),
+        )
+    )
+
+
+def calculate_macro_f1(
+    y_pred_logits: torch.Tensor,
+    y_true: torch.Tensor | np.ndarray | list,
+) -> float:
+    """Macro-F1：对每个类别分别计算 F1 后取平均。"""
+    labels = _as_label_vector(y_true)
+    _validate_inputs(y_pred_logits, labels)
+    predictions = torch.argmax(y_pred_logits, dim=1)
+    num_classes = y_pred_logits.size(1)
+    return float(
+        f1_score(
+            labels.cpu().numpy(),
+            predictions.cpu().numpy(),
+            labels=list(range(num_classes)),
+            average="macro",
+            zero_division=0,
+        )
+    )
+
+
+def calculate_reliability_bins(
+    y_pred_logits: torch.Tensor,
+    y_true: torch.Tensor | np.ndarray | list,
+    n_bins: int = 15,
+) -> dict[str, np.ndarray | float]:
+    """按置信度等宽分箱，返回可靠性图所需统计量与 ECE。"""
+    if not isinstance(n_bins, int) or n_bins <= 0:
+        raise ValueError("n_bins 必须为正整数")
+
+    labels = _as_label_vector(y_true)
+    _validate_inputs(y_pred_logits, labels)
+    labels = labels.to(y_pred_logits.device)
+
+    probs = torch.softmax(y_pred_logits.detach(), dim=1)
+    confidences, predictions = probs.max(dim=1)
+    correct = (predictions == labels).float()
+    bin_indices = torch.clamp((confidences * n_bins).long(), 0, n_bins - 1)
+
+    bin_counts = np.zeros(n_bins, dtype=np.int64)
+    bin_confidences = np.full(n_bins, np.nan, dtype=float)
+    bin_accuracies = np.full(n_bins, np.nan, dtype=float)
+    ece = 0.0
+    num_samples = labels.numel()
+
+    for bin_id in range(n_bins):
+        in_bin = bin_indices == bin_id
+        count = int(in_bin.sum().item())
+        if count == 0:
+            continue
+        bin_conf = float(confidences[in_bin].mean().item())
+        bin_acc = float(correct[in_bin].mean().item())
+        bin_counts[bin_id] = count
+        bin_confidences[bin_id] = bin_conf
+        bin_accuracies[bin_id] = bin_acc
+        ece += (count / num_samples) * abs(bin_acc - bin_conf)
+
+    return {
+        "bin_edges": np.linspace(0.0, 1.0, n_bins + 1),
+        "bin_counts": bin_counts,
+        "bin_confidences": bin_confidences,
+        "bin_accuracies": bin_accuracies,
+        "ece": float(ece),
+    }
+
+
 def calculate_ece(
     y_pred_logits: torch.Tensor,
     y_true: torch.Tensor | np.ndarray | list,
@@ -158,30 +252,8 @@ def calculate_ece(
     对每个非空区间计算 |平均准确率 - 平均置信度|，再按区间样本占比加权。
     默认 15 bins，符合课程指导书口径。
     """
-    if not isinstance(n_bins, int) or n_bins <= 0:
-        raise ValueError("n_bins 必须为正整数")
-    labels = _as_label_vector(y_true)
-    _validate_inputs(y_pred_logits, labels)
-    labels = labels.to(y_pred_logits.device)
-
-    probs = torch.softmax(y_pred_logits, dim=1)
-    confidences, predictions = probs.max(dim=1)
-    correct = (predictions == labels).float()
-
-    # 置信度 1.0 也会被夹到最后一个 bin，避免索引越界
-    bin_indices = torch.clamp((confidences * n_bins).long(), 0, n_bins - 1)
-
-    ece = 0.0
-    num_samples = labels.numel()
-    for bin_id in range(n_bins):
-        in_bin = bin_indices == bin_id
-        count = int(in_bin.sum().item())
-        if count == 0:
-            continue
-        bin_conf = float(confidences[in_bin].mean().item())
-        bin_acc = float(correct[in_bin].mean().item())
-        ece += (count / num_samples) * abs(bin_acc - bin_conf)
-    return ece
+    bins = calculate_reliability_bins(y_pred_logits, y_true, n_bins=n_bins)
+    return float(bins["ece"])
 
 
 def calculate_brier_score(
@@ -259,3 +331,83 @@ def calculate_risk(
 
     predictions = torch.argmax(y_pred_logits, dim=1)
     return (predictions[accepted] != labels[accepted]).float().mean().item()
+
+
+def _sorted_errors(
+    confidence: torch.Tensor,
+    y_pred_logits: torch.Tensor,
+    y_true: torch.Tensor | np.ndarray | list,
+) -> tuple[np.ndarray, np.ndarray]:
+    """按置信度降序排序，返回排序后的置信度与错误指示。"""
+    labels = _as_label_vector(y_true)
+    _validate_inputs(y_pred_logits, labels)
+    confidence = _as_confidence_vector(confidence)
+    if confidence.numel() != labels.numel():
+        raise ValueError(
+            f"confidence 样本数 {confidence.numel()} 与标签数 {labels.numel()} 不一致"
+        )
+
+    predictions = torch.argmax(y_pred_logits.detach(), dim=1)
+    errors = (predictions.cpu().numpy() != labels.cpu().numpy()).astype(np.float64)
+    confidences = confidence.cpu().numpy()
+    order = np.argsort(-confidences, kind="mergesort")
+    return confidences[order], errors[order]
+
+
+def calculate_risk_coverage_curve(
+    confidence: torch.Tensor,
+    y_pred_logits: torch.Tensor,
+    y_true: torch.Tensor | np.ndarray | list,
+) -> dict[str, np.ndarray]:
+    """计算 Risk-Coverage 曲线。
+
+    返回：
+    - confidence: 按置信度降序排序后的置信度；
+    - coverage: 覆盖率 k/N（k=1..N）；
+    - selective_risk: 前 k 个样本上的错误率；
+    - generalized_risk: 前 k 个样本的错误数 / N。
+    """
+    confidences, errors = _sorted_errors(confidence, y_pred_logits, y_true)
+    n = errors.size
+    k = np.arange(1, n + 1, dtype=np.float64)
+    cumulative_errors = np.cumsum(errors)
+    return {
+        "confidence": confidences,
+        "coverage": k / n,
+        "selective_risk": cumulative_errors / k,
+        "generalized_risk": cumulative_errors / n,
+    }
+
+
+def calculate_aurc(
+    confidence: torch.Tensor,
+    y_pred_logits: torch.Tensor,
+    y_true: torch.Tensor | np.ndarray | list,
+) -> float:
+    """AURC：Selective Risk-Coverage 曲线下面积（经验估计）。"""
+    curve = calculate_risk_coverage_curve(confidence, y_pred_logits, y_true)
+    return float(np.mean(curve["selective_risk"]))
+
+
+def calculate_augrc(
+    confidence: torch.Tensor,
+    y_pred_logits: torch.Tensor,
+    y_true: torch.Tensor | np.ndarray | list,
+) -> float:
+    """AUGRC：Generalized Risk-Coverage 曲线下面积（经验估计）。"""
+    curve = calculate_risk_coverage_curve(confidence, y_pred_logits, y_true)
+    return float(np.mean(curve["generalized_risk"]))
+
+
+def calculate_risk_at_coverage(
+    confidence: torch.Tensor,
+    y_pred_logits: torch.Tensor,
+    y_true: torch.Tensor | np.ndarray | list,
+    coverage: float,
+) -> float:
+    """给定覆盖率下的 Risk：取置信度最高的 ceil(coverage*N) 个样本。"""
+    if not np.isfinite(coverage) or coverage <= 0 or coverage > 1:
+        raise ValueError("coverage 必须在 (0, 1] 范围内")
+    _, errors = _sorted_errors(confidence, y_pred_logits, y_true)
+    k = max(1, int(np.ceil(coverage * errors.size)))
+    return float(errors[:k].mean())

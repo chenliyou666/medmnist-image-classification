@@ -1,19 +1,36 @@
 from .metrics import (
     calculate_accuracy,
+    calculate_augrc,
+    calculate_aurc,
+    calculate_auroc,
     calculate_binary_prf,
     calculate_brier_score,
     calculate_coverage,
     calculate_ece,
+    calculate_macro_f1,
     calculate_nll,
+    calculate_reliability_bins,
     calculate_risk,
+    calculate_risk_at_coverage,
+    calculate_risk_coverage_curve,
 )
+from .temperature import apply_temperature, fit_temperature
 
 __all__ = [
+    "apply_temperature",
     "calculate_accuracy",
+    "calculate_auroc",
+    "calculate_augrc",
+    "calculate_aurc",
     "calculate_binary_prf",
     "calculate_brier_score",
     "calculate_ece",
+    "calculate_macro_f1",
     "calculate_nll",
+    "calculate_reliability_bins",
     "calculate_coverage",
     "calculate_risk",
+    "calculate_risk_at_coverage",
+    "calculate_risk_coverage_curve",
+    "fit_temperature",
 ]
