@@ -9,6 +9,7 @@ class BSCEGRA_Ablate(nn.Module):
     目的：校验BSCE‑GRA中ug_bs不确定性加权带来的性能增益；
     alpha、beta保留仅用于yaml配置兼容，本类内部不再使用。
     """
+
     def __init__(self, alpha: float, beta: float):
         super().__init__()
         self.alpha = alpha

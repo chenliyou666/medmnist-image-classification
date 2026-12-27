@@ -139,7 +139,9 @@ def main():
 
     logger.info(f"[DATASET] train size = {len(train_ds)}")
     logger.info(f"[DATASET] val size = {len(val_ds)}")
-    logger.info(f"[DATASET] calibration size = {len(calib_ds)}, test size = {len(test_ds)}")
+    logger.info(
+        f"[DATASET] calibration size = {len(calib_ds)}, test size = {len(test_ds)}"
+    )
 
     train_loader = DataLoader(
         train_ds,
